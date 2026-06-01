@@ -1,0 +1,97 @@
+const { getStore } = require("@netlify/blobs");
+const crypto = require("crypto");
+
+function hash(str) {
+  return crypto.createHash("sha256").update(str + "fp2026salt").digest("hex");
+}
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+};
+
+exports.handler = async (event) => {
+  if (event.httpMethod === "OPTIONS") return { statusCode: 200, headers: CORS, body: "" };
+
+  const path = event.path.replace(/^\/api\//, "").replace(/^\.netlify\/functions\/api\//, "");
+  const body = event.body ? JSON.parse(event.body) : {};
+
+  const store = getStore("users");
+
+  // ── REGISTER ──
+  if (path === "register" && event.httpMethod === "POST") {
+    const { username, password } = body;
+    if (!username || !password) return err("Champs manquants");
+    const id = username.toLowerCase().trim();
+    if (id.length < 2) return err("Pseudo trop court");
+    const existing = await store.get(id);
+    if (existing) return err("Ce pseudo est déjà pris !");
+    const userData = { username: id, passwordHash: hash(password), planning: defaultPlanning(), createdAt: Date.now() };
+    await store.set(id, JSON.stringify(userData));
+    return ok({ token: makeToken(id), username: id, planning: userData.planning });
+  }
+
+  // ── LOGIN ──
+  if (path === "login" && event.httpMethod === "POST") {
+    const { username, password } = body;
+    const id = username.toLowerCase().trim();
+    const raw = await store.get(id);
+    if (!raw) return err("Utilisateur introuvable");
+    const user = JSON.parse(raw);
+    if (user.passwordHash !== hash(password)) return err("Mot de passe incorrect");
+    return ok({ token: makeToken(id), username: id, planning: user.planning });
+  }
+
+  // ── SAVE PLANNING ──
+  if (path === "save" && event.httpMethod === "POST") {
+    const { token, planning } = body;
+    const id = verifyToken(token);
+    if (!id) return err("Non autorisé");
+    const raw = await store.get(id);
+    if (!raw) return err("Utilisateur introuvable");
+    const user = JSON.parse(raw);
+    user.planning = planning;
+    user.updatedAt = Date.now();
+    await store.set(id, JSON.stringify(user));
+    return ok({ saved: true });
+  }
+
+  // ── LOAD PLANNING ──
+  if (path === "load" && event.httpMethod === "POST") {
+    const { token } = body;
+    const id = verifyToken(token);
+    if (!id) return err("Non autorisé");
+    const raw = await store.get(id);
+    if (!raw) return err("Utilisateur introuvable");
+    const user = JSON.parse(raw);
+    return ok({ planning: user.planning, username: id });
+  }
+
+  return { statusCode: 404, headers: CORS, body: JSON.stringify({ error: "Route inconnue" }) };
+};
+
+function makeToken(id) {
+  return Buffer.from(id + "|" + hash(id + Date.now())).toString("base64");
+}
+
+function verifyToken(token) {
+  try {
+    const decoded = Buffer.from(token, "base64").toString("utf8");
+    return decoded.split("|")[0];
+  } catch { return null; }
+}
+
+function ok(data) { return { statusCode: 200, headers: { ...CORS, "Content-Type": "application/json" }, body: JSON.stringify(data) }; }
+function err(msg) { return { statusCode: 400, headers: { ...CORS, "Content-Type": "application/json" }, body: JSON.stringify({ error: msg }) }; }
+
+function defaultPlanning() {
+  return {
+    done: {},
+    pomos: 0,
+    theme: "dark",
+    customSlots: {},
+    deletedSlots: {},
+    weeks: null // null = use default template
+  };
+}
